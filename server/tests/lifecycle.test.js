@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import app from '../src/app.js';
+import { Incident } from '../src/models/incident.model.js';
+import { updateIncident } from '../src/services/incident.service.js';
 import { auth, changeStatus, createIncident, createService, registerUser } from './helpers.js';
 
 async function setup() {
@@ -132,6 +134,87 @@ describe('Resolution rules', () => {
     expect(reopened.activityHistory.at(-1)).toMatchObject({ action: 'Incident reopened', previousStatus: 'Resolved', newStatus: 'Open' });
     // the earlier resolution is still visible in the history
     expect(reopened.activityHistory[2].note).toBe('Restarted the service');
+  });
+
+  it('clears an existing root cause when resolving a reopened incident', async () => {
+    const { token, incident } = await setup();
+    await changeStatus(token, incident._id, { status: 'Investigating' });
+    await changeStatus(token, incident._id, {
+      status: 'Resolved',
+      resolutionNotes: 'First resolution',
+      rootCause: 'Database pool exhaustion',
+    });
+    await changeStatus(token, incident._id, { status: 'Open', note: 'Problem returned' });
+
+    const res = await changeStatus(token, incident._id, { status: 'Investigating' });
+    expect(res.status).toBe(200);
+
+    const reResolved = await changeStatus(token, incident._id, {
+      status: 'Resolved',
+      resolutionNotes: 'Second resolution',
+      rootCause: '',
+    });
+
+    expect(reResolved.status).toBe(200);
+    expect(reResolved.body.data.incident.rootCause).toBe('');
+  });
+
+  it('preserves an existing root cause when rootCause is omitted while resolving', async () => {
+    const { token, incident } = await setup();
+    await changeStatus(token, incident._id, { status: 'Investigating' });
+    await changeStatus(token, incident._id, {
+      status: 'Resolved',
+      resolutionNotes: 'First resolution',
+      rootCause: 'Bad deploy',
+    });
+    await changeStatus(token, incident._id, { status: 'Open' });
+    await changeStatus(token, incident._id, { status: 'Investigating' });
+
+    const reResolved = await changeStatus(token, incident._id, {
+      status: 'Resolved',
+      resolutionNotes: 'Second resolution',
+    });
+
+    expect(reResolved.status).toBe(200);
+    expect(reResolved.body.data.incident.rootCause).toBe('Bad deploy');
+  });
+});
+
+describe('Concurrent general updates', () => {
+  it('does not let a stale resolved edit restore resolution notes after reopening', async () => {
+    const { token, incident } = await setup();
+    await changeStatus(token, incident._id, { status: 'Investigating' });
+    await changeStatus(token, incident._id, {
+      status: 'Resolved',
+      resolutionNotes: 'Original resolution',
+      rootCause: 'Original root cause',
+    });
+    await changeStatus(token, incident._id, { status: 'Open', note: 'Problem returned' });
+
+    const staleFind = vi.spyOn(Incident, 'findOne').mockResolvedValueOnce({
+      _id: incident._id,
+      status: 'Resolved',
+    });
+    const staleUpdate = vi
+      .spyOn(Incident, 'findOneAndUpdate')
+      .mockReturnValueOnce({ populate: vi.fn().mockResolvedValue(null) });
+
+    await expect(
+      updateIncident(token, incident._id, { resolutionNotes: 'Original resolution' })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(staleUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: incident._id, status: 'Resolved' }),
+      { $set: { resolutionNotes: 'Original resolution' } },
+      { returnDocument: 'after', runValidators: true }
+    );
+
+    staleUpdate.mockRestore();
+    staleFind.mockRestore();
+
+    const reopened = await getIncident(token, incident._id);
+    expect(reopened.status).toBe('Open');
+    expect(reopened.resolutionNotes).toBe('');
   });
 });
 

@@ -1,6 +1,6 @@
 import { Incident } from '../models/incident.model.js';
 import { Service } from '../models/service.model.js';
-import { STATUS_TRANSITIONS } from '../constants/index.js';
+import { SEVERITY_RANK, STATUS_TRANSITIONS } from '../constants/index.js';
 import { AppError } from '../utils/AppError.js';
 import { buildPagination, escapeRegex, generateIncidentRef, pick } from '../utils/helpers.js';
 
@@ -97,9 +97,20 @@ export async function updateIncident(userId, incidentId, data) {
     throw new AppError('Resolution notes cannot be empty for a resolved incident', 400);
   }
 
-  incident.set(updates);
-  await incident.save(); // runs schema validation and the severityRank hook
-  return incident.populate(DETAIL_POPULATE);
+  if (incident.status !== 'Resolved') delete updates.resolutionNotes;
+  const changes = { ...updates };
+  if (updates.severity !== undefined) changes.severityRank = SEVERITY_RANK[updates.severity];
+
+  const updated = await Incident.findOneAndUpdate(
+    { _id: incident._id, reportedBy: userId, status: incident.status },
+    { $set: changes },
+    { returnDocument: 'after', runValidators: true }
+  ).populate(DETAIL_POPULATE);
+
+  if (!updated) {
+    throw new AppError('Incident was changed by another request. Please reload and try again.', 409);
+  }
+  return updated;
 }
 
 export async function deleteIncident(userId, incidentId) {
@@ -141,7 +152,7 @@ export async function changeStatus(userId, incidentId, data) {
   if (isResolving) {
     changes.resolvedAt = now;
     changes.resolutionNotes = resolutionNotes;
-    if (rootCause) changes.rootCause = rootCause;
+    if (rootCause !== undefined) changes.rootCause = rootCause;
     action = 'Incident resolved';
     activityNote = resolutionNotes; // kept in history even if the incident is reopened later
   }

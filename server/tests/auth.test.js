@@ -105,4 +105,14 @@ describe('GET /api/auth/me', () => {
 
     expect(res.status).toBe(401);
   });
+
+  it('rejects a valid token after its user has been deleted', async () => {
+    const { token, user } = await registerUser();
+    await User.deleteOne({ _id: user._id });
+
+    const res = await request(app).get('/api/auth/me').set(auth(token));
+
+    expect(res.status).toBe(401);
+    expect(res.body.message).toBe('User no longer exists');
+  });
 });

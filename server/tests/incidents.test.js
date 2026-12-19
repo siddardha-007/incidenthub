@@ -140,6 +140,25 @@ describe('Incident update and deletion', () => {
     expect(res.body.data.incident).toMatchObject({ title: 'Updated title', severity: 'Low', rootCause: 'Misconfigured timeout' });
   });
 
+  it('keeps severity sorting correct after editing an incident severity', async () => {
+    const { token } = await registerUser();
+    const service = await createService(token);
+    const edited = await createIncident(token, service._id, { severity: 'Critical' });
+    const other = await createIncident(token, service._id, { severity: 'Medium' });
+
+    const update = await request(app)
+      .patch(`/api/incidents/${edited._id}`)
+      .set(auth(token))
+      .send({ severity: 'Low' });
+    expect(update.status).toBe(200);
+
+    const sorted = await request(app)
+      .get('/api/incidents?sortBy=severity&order=desc')
+      .set(auth(token));
+
+    expect(sorted.body.data.incidents.map((incident) => incident._id)).toEqual([other._id, edited._id]);
+  });
+
   it('rejects protected fields on the general update endpoint', async () => {
     const { token } = await registerUser();
     const service = await createService(token);

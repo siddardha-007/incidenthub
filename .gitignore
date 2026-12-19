@@ -20,3 +20,11 @@ npm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+coverage/
+*.log
